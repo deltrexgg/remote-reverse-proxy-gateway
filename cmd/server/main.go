@@ -52,12 +52,12 @@ type Configuration struct {
 }
 
 func wsHandler(w http.ResponseWriter, r *http.Request) {
-	authKey := r.Header.Get("auth_key")
+	// authKey := r.Header.Get("auth_key")
 
-	if authKey != "js5d8t197nyco358c8qty4wkiythge5" {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
+	// if authKey != "js5d8t197nyco358c8qty4wkiythge5" {
+	// 	http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	// 	return
+	// }
 
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
