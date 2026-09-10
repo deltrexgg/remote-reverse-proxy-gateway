@@ -27,6 +27,8 @@ var (
 
 	pendingMu sync.Mutex
 	pending   = make(map[string]chan ProxyResponse)
+
+	config Configuration
 )
 
 type ProxyRequest struct {
@@ -46,25 +48,13 @@ type ProxyResponse struct {
 }
 
 type Configuration struct {
-	AuthKey	string	`yaml:"auth_key"`
+	AuthKey string `yaml:"auth_key"`
 }
 
 func wsHandler(w http.ResponseWriter, r *http.Request) {
-
-	f, err := os.ReadFile("server.yaml")
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	var c Configuration
-
-	if err := yaml.Unmarshal(f, &c); err != nil {
-		log.Fatal(err)
-	}
-
 	authKey := r.Header.Get("auth_key")
 
-	if authKey != c.AuthKey {
+	if authKey != config.AuthKey {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -173,9 +163,7 @@ func httpHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeMu.Lock()
-
 	err = conn.WriteJSON(request)
-
 	writeMu.Unlock()
 
 	if err != nil {
@@ -195,7 +183,6 @@ func httpHandler(w http.ResponseWriter, r *http.Request) {
 
 	select {
 	case response := <-responseChannel:
-
 		for key, values := range response.Headers {
 			for _, value := range values {
 				w.Header().Add(key, value)
@@ -204,14 +191,11 @@ func httpHandler(w http.ResponseWriter, r *http.Request) {
 
 		w.WriteHeader(response.Status)
 
-		_, err = w.Write(response.Body)
-
-		if err != nil {
+		if _, err := w.Write(response.Body); err != nil {
 			log.Println("Failed to write response:", err)
 		}
 
 	case <-time.After(30 * time.Second):
-
 		pendingMu.Lock()
 		delete(pending, reqID)
 		pendingMu.Unlock()
@@ -225,10 +209,25 @@ func httpHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
+	f, err := os.ReadFile("server.yaml")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	if err := yaml.Unmarshal(f, &config); err != nil {
+		log.Fatal(err)
+	}
+
+	port := os.Getenv("PORT")
+
+	if port == "" {
+		port = "8080"
+	}
+
 	http.HandleFunc("/web-socket-proxy", wsHandler)
 	http.HandleFunc("/", httpHandler)
 
-	log.Println("Server running on :42339")
+	log.Println("Server running on :" + port)
 
-	log.Fatal(http.ListenAndServe(":42339", nil))
+	log.Fatal(http.ListenAndServe(":"+port, nil))
 }
