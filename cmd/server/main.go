@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
-	"gopkg.in/yaml.v3"
+	//"gopkg.in/yaml.v3"
 )
 
 var upgrader = websocket.Upgrader{
@@ -54,7 +54,7 @@ type Configuration struct {
 func wsHandler(w http.ResponseWriter, r *http.Request) {
 	authKey := r.Header.Get("auth_key")
 
-	if authKey != config.AuthKey {
+	if authKey != os.Getenv("AUTH_KEY"){
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -209,14 +209,15 @@ func httpHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-	f, err := os.ReadFile("server.yaml")
-	if err != nil {
-		log.Fatal(err)
-	}
 
-	if err := yaml.Unmarshal(f, &config); err != nil {
-		log.Fatal(err)
-	}
+	// f, err := os.ReadFile("server.yaml")
+	// if err != nil {
+	// 	log.Fatal(err)
+	// }
+
+	// if err := yaml.Unmarshal(f, &config); err != nil {
+	// 	log.Fatal(err)
+	// }
 
 	port := os.Getenv("PORT")
 
