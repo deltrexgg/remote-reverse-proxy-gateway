@@ -228,7 +228,7 @@ func main() {
 	http.HandleFunc("/web-socket-proxy", wsHandler)
 	http.HandleFunc("/", httpHandler)
 
-	log.Println("Server running on :8080")
+	log.Println("Server running on :42339")
 
-	log.Fatal(http.ListenAndServe(":8080", nil))
+	log.Fatal(http.ListenAndServe(":42339", nil))
 }
