@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"gopkg.in/yaml.v3"
@@ -183,6 +184,26 @@ func handleRequest(
 	log.Println("Response sent:", resp.StatusCode)
 }
 
+func connect(c Configuration) (*websocket.Conn, error) {
+	reqHeader := http.Header{}
+	reqHeader.Add("auth_key", c.AuthKey)
+
+	conn, resp, err := websocket.DefaultDialer.Dial(
+		"wss://"+c.SocketUrl+"/web-socket-proxy",
+		reqHeader,
+	)
+
+	if err != nil {
+		if resp != nil {
+			log.Println("HTTP status:", resp.Status)
+		}
+
+		return nil, err
+	}
+
+	return conn, nil
+}
+
 func main() {
 	f, err := os.ReadFile("client.yaml")
 	if err != nil {
@@ -197,37 +218,42 @@ func main() {
 
 	log.Printf("Configuration: %+v\n", c)
 
-	reqHeader := http.Header{}
-	reqHeader.Add("auth_key", c.AuthKey)
-
-	conn, _, err := websocket.DefaultDialer.Dial(
-		"ws://"+c.SocketUrl+"/web-socket-proxy",
-		reqHeader,
-	)
-	if err != nil {
-		log.Fatal("Connection error:", err)
-	}
-
-	defer conn.Close()
-
-	log.Println("Connected to Go App 1")
-
 	httpClient := &http.Client{}
 
 	for {
-		var request ProxyRequest
+		log.Println("Connecting to Go App 1...")
 
-		err := conn.ReadJSON(&request)
+		conn, err := connect(c)
 		if err != nil {
-			log.Println("Connection closed:", err)
-			return
+			log.Println("Connection failed:", err)
+			log.Println("Retrying in 5 seconds...")
+			time.Sleep(5 * time.Second)
+			continue
 		}
 
-		go handleRequest(
-			conn,
-			request,
-			c,
-			httpClient,
-		)
+		log.Println("Connected to Go App 1")
+
+		for {
+			var request ProxyRequest
+
+			err := conn.ReadJSON(&request)
+			if err != nil {
+				log.Println("Connection closed:", err)
+				conn.Close()
+				break
+			}
+
+			go handleRequest(
+				conn,
+				request,
+				c,
+				httpClient,
+			)
+		}
+
+		log.Println("Disconnected from Go App 1")
+		log.Println("Reconnecting in 2 seconds...")
+
+		time.Sleep(2 * time.Second)
 	}
 }

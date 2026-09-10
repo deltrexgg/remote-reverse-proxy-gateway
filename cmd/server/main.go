@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
-	//"gopkg.in/yaml.v3"
+	"github.com/joho/godotenv"
 )
 
 var upgrader = websocket.Upgrader{
@@ -52,12 +52,12 @@ type Configuration struct {
 }
 
 func wsHandler(w http.ResponseWriter, r *http.Request) {
-	// authKey := r.Header.Get("auth_key")
+	authKey := r.Header.Get("auth_key")
 
-	// if authKey != "js5d8t197nyco358c8qty4wkiythge5" {
-	// 	http.Error(w, "Unauthorized", http.StatusUnauthorized)
-	// 	return
-	// }
+	if authKey != os.Getenv("AUTH_KEY") {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
 
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -210,15 +210,8 @@ func httpHandler(w http.ResponseWriter, r *http.Request) {
 
 func main() {
 
-	// f, err := os.ReadFile("server.yaml")
-	// if err != nil {
-	// 	log.Fatal(err)
-	// }
-
-	// if err := yaml.Unmarshal(f, &config); err != nil {
-	// 	log.Fatal(err)
-	// }
-
+	_ = godotenv.Load()
+	
 	port := os.Getenv("PORT")
 
 	if port == "" {
