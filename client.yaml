@@ -1,0 +1,16 @@
+socket_url: "localhost:8080"
+
+auth_key: "js5d8t197nyco358c8qty4wkiythge5"
+
+app_redirect:
+  - domain: "localhost:8080"
+    redirect_url: "https://harinandan.duckdns.org"
+
+  - domain: "127.0.0.1:8080"
+    redirect_url: "http://192.168.29.200:3000"
+
+  - domain: "users.example.com"
+    redirect_url: "http://localhost:3003"
+
+  - domain: "billing.example.com"
+    redirect_url: "http://localhost:3004"
