@@ -16,13 +16,17 @@ import (
 
 const (
 	webSocketPath      = "/web-socket-proxy"
-	pingInterval       = 30 * time.Second
-	pongWait           = 60 * time.Second
-	writeWait          = 10 * time.Second
-	connectTimeout     = 15 * time.Second
-	initialRetry       = 2 * time.Second
-	maxRetry           = 30 * time.Second
-	httpRequestTimeout = 60 * time.Second
+
+	pingInterval       = 15 * time.Second
+	pongWait           = 30 * time.Second
+	writeWait          = 5 * time.Second
+
+	connectTimeout     = 10 * time.Second
+
+	initialRetry       = 1 * time.Second
+	maxRetry           = 5 * time.Second
+
+	httpRequestTimeout = 0
 )
 
 type ProxyRequest struct {
