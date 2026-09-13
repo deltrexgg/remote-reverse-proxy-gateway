@@ -13,6 +13,12 @@ import (
 	"github.com/joho/godotenv"
 )
 
+const (
+	clientWaitTimeout = 10 * time.Second
+	requestTimeout    = 30 * time.Second
+	writeWait         = 5 * time.Second
+)
+
 var upgrader = websocket.Upgrader{
 	CheckOrigin: func(r *http.Request) bool {
 		return true
@@ -20,15 +26,14 @@ var upgrader = websocket.Upgrader{
 }
 
 var (
-	clientMu sync.Mutex
-	client   *websocket.Conn
+	clientMu    sync.RWMutex
+	client      *websocket.Conn
+	clientReady = make(chan struct{})
 
 	writeMu sync.Mutex
 
 	pendingMu sync.Mutex
 	pending   = make(map[string]chan ProxyResponse)
-
-	config Configuration
 )
 
 type ProxyRequest struct {
@@ -47,46 +52,111 @@ type ProxyResponse struct {
 	Body      []byte              `json:"body"`
 }
 
-type Configuration struct {
-	AuthKey string `yaml:"auth_key"`
+func setClient(conn *websocket.Conn) {
+	clientMu.Lock()
+	defer clientMu.Unlock()
+
+	if client != nil {
+		_ = client.Close()
+	}
+
+	client = conn
+	clientReady = make(chan struct{})
+	close(clientReady)
+}
+
+func clearClient(conn *websocket.Conn) {
+	clientMu.Lock()
+	defer clientMu.Unlock()
+
+	if client == conn {
+		client = nil
+		clientReady = make(chan struct{})
+	}
+}
+
+func getClient() *websocket.Conn {
+	clientMu.RLock()
+	defer clientMu.RUnlock()
+
+	return client
+}
+
+func waitForClient(timeout time.Duration) *websocket.Conn {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+
+	for {
+		conn := getClient()
+
+		if conn != nil {
+			return conn
+		}
+
+		clientMu.RLock()
+		ready := clientReady
+		clientMu.RUnlock()
+
+		select {
+		case <-ready:
+		case <-deadline.C:
+			return nil
+		}
+	}
+}
+
+func failPendingRequests() {
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+
+	for requestID, ch := range pending {
+		delete(pending, requestID)
+
+		ch <- ProxyResponse{
+			RequestID: requestID,
+			Status:    http.StatusBadGateway,
+			Headers: map[string][]string{
+				"Content-Type": {"text/plain; charset=utf-8"},
+			},
+			Body: []byte("Gateway connection lost"),
+		}
+	}
+}
+
+func sendRequest(conn *websocket.Conn, request ProxyRequest) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
+
+	if err := conn.SetWriteDeadline(time.Now().Add(writeWait)); err != nil {
+		return err
+	}
+
+	return conn.WriteJSON(request)
 }
 
 func wsHandler(w http.ResponseWriter, r *http.Request) {
 	authKey := r.Header.Get("auth_key")
 
-	if authKey != os.Getenv("AUTH_KEY") {
+	if authKey == "" || authKey != os.Getenv("AUTH_KEY") {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
 
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		log.Println("Upgrade error:", err)
+		log.Println("WebSocket upgrade error:", err)
 		return
 	}
 
-	clientMu.Lock()
-
-	if client != nil {
-		client.Close()
-	}
-
-	client = conn
-
-	clientMu.Unlock()
+	setClient(conn)
 
 	log.Println("Client connected")
 
 	defer func() {
-		clientMu.Lock()
+		clearClient(conn)
+		_ = conn.Close()
 
-		if client == conn {
-			client = nil
-		}
-
-		clientMu.Unlock()
-
-		conn.Close()
+		failPendingRequests()
 
 		log.Println("Client disconnected")
 	}()
@@ -94,14 +164,21 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 	for {
 		var response ProxyResponse
 
+		if err := conn.SetReadDeadline(time.Now().Add(60 * time.Second)); err != nil {
+			log.Println("Failed to set read deadline:", err)
+			return
+		}
+
+		conn.SetPongHandler(func(string) error {
+			return conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		})
+
 		err := conn.ReadJSON(&response)
+
 		if err != nil {
 			log.Println("WebSocket read error:", err)
 			return
 		}
-
-		log.Println("Response received:", response.RequestID)
-		log.Println("Status:", response.Status)
 
 		pendingMu.Lock()
 
@@ -122,14 +199,12 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func httpHandler(w http.ResponseWriter, r *http.Request) {
-	clientMu.Lock()
-	conn := client
-	clientMu.Unlock()
+	conn := waitForClient(clientWaitTimeout)
 
 	if conn == nil {
 		http.Error(
 			w,
-			"No client connected",
+			"No gateway client connected",
 			http.StatusServiceUnavailable,
 		)
 		return
@@ -162,24 +237,26 @@ func httpHandler(w http.ResponseWriter, r *http.Request) {
 		Body:      body,
 	}
 
-	writeMu.Lock()
-	err = conn.WriteJSON(request)
-	writeMu.Unlock()
-
-	if err != nil {
+	if err := sendRequest(conn, request); err != nil {
 		pendingMu.Lock()
 		delete(pending, reqID)
 		pendingMu.Unlock()
 
+		clearClient(conn)
+		_ = conn.Close()
+
 		http.Error(
 			w,
-			"Failed to send request",
+			"Failed to send request to gateway client",
 			http.StatusBadGateway,
 		)
 		return
 	}
 
 	log.Println("Request sent:", reqID)
+
+	timer := time.NewTimer(requestTimeout)
+	defer timer.Stop()
 
 	select {
 	case response := <-responseChannel:
@@ -195,7 +272,7 @@ func httpHandler(w http.ResponseWriter, r *http.Request) {
 			log.Println("Failed to write response:", err)
 		}
 
-	case <-time.After(30 * time.Second):
+	case <-timer.C:
 		pendingMu.Lock()
 		delete(pending, reqID)
 		pendingMu.Unlock()
@@ -209,9 +286,12 @@ func httpHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-
 	_ = godotenv.Load()
-	
+
+	if os.Getenv("AUTH_KEY") == "" {
+		log.Fatal("AUTH_KEY is not configured")
+	}
+
 	port := os.Getenv("PORT")
 
 	if port == "" {

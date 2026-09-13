@@ -15,16 +15,16 @@ import (
 )
 
 const (
-	webSocketPath      = "/web-socket-proxy"
+	webSocketPath = "/web-socket-proxy"
 
-	pingInterval       = 15 * time.Second
-	pongWait           = 30 * time.Second
-	writeWait          = 5 * time.Second
+	pingInterval = 10 * time.Second
+	pongWait     = 20 * time.Second
+	writeWait    = 5 * time.Second
 
-	connectTimeout     = 10 * time.Second
+	connectTimeout = 10 * time.Second
 
-	initialRetry       = 1 * time.Second
-	maxRetry           = 5 * time.Second
+	initialRetry = 1 * time.Second
+	maxRetry     = 5 * time.Second
 
 	httpRequestTimeout = 0
 )
@@ -79,7 +79,7 @@ func sendErrorResponse(
 		RequestID: requestID,
 		Status:    status,
 		Headers: map[string][]string{
-			"Content-Type": {"text/plain"},
+			"Content-Type": {"text/plain; charset=utf-8"},
 		},
 		Body: []byte(message),
 	}
@@ -87,6 +87,16 @@ func sendErrorResponse(
 	if err := sendResponse(conn, response); err != nil {
 		log.Println("WebSocket write error:", err)
 	}
+}
+
+func findRedirect(c Configuration, domain string) string {
+	for _, app := range c.AppRedirect {
+		if app.Domain == domain {
+			return app.RedirectUrl
+		}
+	}
+
+	return ""
 }
 
 func handleRequest(
@@ -102,14 +112,7 @@ func handleRequest(
 	log.Println("Method:", request.Method)
 	log.Println("Path:", request.Path)
 
-	var redirectURL string
-
-	for _, app := range c.AppRedirect {
-		if app.Domain == request.Domain {
-			redirectURL = app.RedirectUrl
-			break
-		}
-	}
+	redirectURL := findRedirect(c, request.Domain)
 
 	if redirectURL == "" {
 		log.Println("No redirect configured for:", request.Domain)
@@ -207,7 +210,9 @@ func connect(c Configuration) (*websocket.Conn, error) {
 	reqHeader := http.Header{}
 	reqHeader.Set("auth_key", c.AuthKey)
 
-	url := "wss://" + strings.TrimRight(c.SocketUrl, "/") + webSocketPath
+	url := "wss://" +
+		strings.TrimRight(c.SocketUrl, "/") +
+		webSocketPath
 
 	log.Println("Connecting to:", url)
 
@@ -228,7 +233,9 @@ func configureConnection(conn *websocket.Conn) {
 	conn.SetReadDeadline(time.Now().Add(pongWait))
 
 	conn.SetPongHandler(func(string) error {
-		return conn.SetReadDeadline(time.Now().Add(pongWait))
+		return conn.SetReadDeadline(
+			time.Now().Add(pongWait),
+		)
 	})
 }
 
@@ -256,6 +263,9 @@ func pingLoop(conn *websocket.Conn, done chan struct{}) {
 
 			if err != nil {
 				log.Println("Ping failed:", err)
+
+				_ = conn.Close()
+
 				return
 			}
 
@@ -317,12 +327,23 @@ func main() {
 	}
 
 	c.SocketUrl = strings.TrimSpace(c.SocketUrl)
+	c.AuthKey = strings.TrimSpace(c.AuthKey)
 
 	if c.SocketUrl == "" {
 		log.Fatal("socket_url is empty")
 	}
 
-	log.Printf("Configuration: %+v\n", c)
+	if c.AuthKey == "" {
+		log.Fatal("auth_key is empty")
+	}
+
+	if len(c.AppRedirect) == 0 {
+		log.Fatal("app_redirect is empty")
+	}
+
+	log.Println("Configuration loaded")
+	log.Println("Socket URL:", c.SocketUrl)
+	log.Println("Configured applications:", len(c.AppRedirect))
 
 	httpClient := &http.Client{
 		Timeout: httpRequestTimeout,
@@ -331,13 +352,14 @@ func main() {
 	retryDelay := initialRetry
 
 	for {
+		log.Println("----------------------------")
 		log.Println("Connecting to Go App 1...")
 
 		conn, err := connect(c)
 
 		if err != nil {
 			log.Println("Connection failed:", err)
-			log.Println("Retrying in", retryDelay)
+			log.Println("Retrying in:", retryDelay)
 
 			time.Sleep(retryDelay)
 
@@ -360,21 +382,10 @@ func main() {
 			httpClient,
 		)
 
-		writeMu.Lock()
-		conn.WriteControl(
-			websocket.CloseMessage,
-			websocket.FormatCloseMessage(
-				websocket.CloseNormalClosure,
-				"",
-			),
-			time.Now().Add(writeWait),
-		)
-		writeMu.Unlock()
-
-		conn.Close()
+		_ = conn.Close()
 
 		log.Println("Disconnected from Go App 1")
-		log.Println("Reconnecting in", retryDelay)
+		log.Println("Reconnecting in:", retryDelay)
 
 		time.Sleep(retryDelay)
 	}
