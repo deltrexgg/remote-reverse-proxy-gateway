@@ -135,14 +135,14 @@ func sendRequest(conn *websocket.Conn, request ProxyRequest) error {
 }
 
 func wsHandler(w http.ResponseWriter, r *http.Request) {
-	authKey := r.Header.Get("auth_key")
+	// authKey := r.Header.Get("auth_key")
 
-	log.Println("Auth Key : ",authKey)
+	// log.Println("Auth Key : ",authKey)
 
-	if authKey == "" || authKey != os.Getenv("AUTH_KEY") {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
+	// if authKey == "" || authKey != os.Getenv("AUTH_KEY") {
+	// 	http.Error(w, "Unauthorized", http.StatusUnauthorized)
+	// 	return
+	// }
 
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
