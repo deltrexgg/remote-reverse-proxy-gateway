@@ -15,7 +15,7 @@ import (
 
 const (
 	clientWaitTimeout = 10 * time.Second
-	requestTimeout    = 30 * time.Second
+	requestTimeout    = 2 * time.Minute
 	writeWait         = 5 * time.Second
 )
 
@@ -56,11 +56,12 @@ func setClient(conn *websocket.Conn) {
 	clientMu.Lock()
 	defer clientMu.Unlock()
 
-	if client != nil {
+	if client != nil && client != conn {
 		_ = client.Close()
 	}
 
 	client = conn
+
 	clientReady = make(chan struct{})
 	close(clientReady)
 }
@@ -105,24 +106,6 @@ func waitForClient(timeout time.Duration) *websocket.Conn {
 	}
 }
 
-func failPendingRequests() {
-	pendingMu.Lock()
-	defer pendingMu.Unlock()
-
-	for requestID, ch := range pending {
-		delete(pending, requestID)
-
-		ch <- ProxyResponse{
-			RequestID: requestID,
-			Status:    http.StatusBadGateway,
-			Headers: map[string][]string{
-				"Content-Type": {"text/plain; charset=utf-8"},
-			},
-			Body: []byte("Gateway connection lost"),
-		}
-	}
-}
-
 func sendRequest(conn *websocket.Conn, request ProxyRequest) error {
 	writeMu.Lock()
 	defer writeMu.Unlock()
@@ -137,8 +120,6 @@ func sendRequest(conn *websocket.Conn, request ProxyRequest) error {
 func wsHandler(w http.ResponseWriter, r *http.Request) {
 	// authKey := r.Header.Get("auth_key")
 
-	// log.Println("Auth Key : ",authKey)
-
 	// if authKey == "" || authKey != os.Getenv("AUTH_KEY") {
 	// 	http.Error(w, "Unauthorized", http.StatusUnauthorized)
 	// 	return
@@ -152,15 +133,17 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 
 	setClient(conn)
 
-	log.Println("Client connected")
+	log.Println("Gateway client connected")
 
 	defer func() {
 		clearClient(conn)
 		_ = conn.Close()
 
-		failPendingRequests()
+		// IMPORTANT:
+		// Do NOT fail pending requests here.
+		// They survive WebSocket reconnection.
 
-		log.Println("Client disconnected")
+		log.Println("Gateway client disconnected")
 	}()
 
 	for {
@@ -175,9 +158,7 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 			return conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 		})
 
-		err := conn.ReadJSON(&response)
-
-		if err != nil {
+		if err := conn.ReadJSON(&response); err != nil {
 			log.Println("WebSocket read error:", err)
 			return
 		}
@@ -240,6 +221,9 @@ func httpHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := sendRequest(conn, request); err != nil {
+		log.Println("Failed to send request:", err)
+
+		// Remove only this request.
 		pendingMu.Lock()
 		delete(pending, reqID)
 		pendingMu.Unlock()
@@ -262,6 +246,7 @@ func httpHandler(w http.ResponseWriter, r *http.Request) {
 
 	select {
 	case response := <-responseChannel:
+
 		for key, values := range response.Headers {
 			for _, value := range values {
 				w.Header().Add(key, value)
@@ -275,9 +260,12 @@ func httpHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 	case <-timer.C:
+
 		pendingMu.Lock()
 		delete(pending, reqID)
 		pendingMu.Unlock()
+
+		log.Println("Gateway request timeout:", reqID)
 
 		http.Error(
 			w,

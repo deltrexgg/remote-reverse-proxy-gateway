@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -27,6 +28,9 @@ const (
 	maxRetry     = 5 * time.Second
 
 	httpRequestTimeout = 0
+
+	responseRetryInterval = 500 * time.Millisecond
+	responseRetryTimeout  = 2 * time.Minute
 )
 
 type ProxyRequest struct {
@@ -56,7 +60,35 @@ type Configuration struct {
 	AppRedirect []AppRedirect `yaml:"app_redirect"`
 }
 
-var writeMu sync.Mutex
+var (
+	writeMu sync.Mutex
+
+	connMu      sync.RWMutex
+	currentConn *websocket.Conn
+)
+
+func setCurrentConn(conn *websocket.Conn) {
+	connMu.Lock()
+	defer connMu.Unlock()
+
+	currentConn = conn
+}
+
+func getCurrentConn() *websocket.Conn {
+	connMu.RLock()
+	defer connMu.RUnlock()
+
+	return currentConn
+}
+
+func clearCurrentConn(conn *websocket.Conn) {
+	connMu.Lock()
+	defer connMu.Unlock()
+
+	if currentConn == conn {
+		currentConn = nil
+	}
+}
 
 func sendResponse(conn *websocket.Conn, response ProxyResponse) error {
 	writeMu.Lock()
@@ -69,8 +101,40 @@ func sendResponse(conn *websocket.Conn, response ProxyResponse) error {
 	return conn.WriteJSON(response)
 }
 
+// This is the important part.
+//
+// If the WebSocket disconnects while the application is still
+// generating the response, this waits for the WebSocket to reconnect
+// and then sends the response through the NEW connection.
+func sendResponseWithRetry(response ProxyResponse) error {
+	deadline := time.Now().Add(responseRetryTimeout)
+
+	for time.Now().Before(deadline) {
+		conn := getCurrentConn()
+
+		if conn == nil {
+			time.Sleep(responseRetryInterval)
+			continue
+		}
+
+		err := sendResponse(conn, response)
+
+		if err == nil {
+			return nil
+		}
+
+		log.Println("Response send failed:", err)
+
+		clearCurrentConn(conn)
+		_ = conn.Close()
+
+		time.Sleep(responseRetryInterval)
+	}
+
+	return errors.New("timed out waiting for WebSocket reconnection")
+}
+
 func sendErrorResponse(
-	conn *websocket.Conn,
 	requestID string,
 	status int,
 	message string,
@@ -84,8 +148,8 @@ func sendErrorResponse(
 		Body: []byte(message),
 	}
 
-	if err := sendResponse(conn, response); err != nil {
-		log.Println("WebSocket write error:", err)
+	if err := sendResponseWithRetry(response); err != nil {
+		log.Println("Failed to send error response:", err)
 	}
 }
 
@@ -100,7 +164,6 @@ func findRedirect(c Configuration, domain string) string {
 }
 
 func handleRequest(
-	conn *websocket.Conn,
 	request ProxyRequest,
 	c Configuration,
 	httpClient *http.Client,
@@ -118,7 +181,6 @@ func handleRequest(
 		log.Println("No redirect configured for:", request.Domain)
 
 		sendErrorResponse(
-			conn,
 			request.RequestID,
 			http.StatusBadGateway,
 			"No application configured for domain",
@@ -142,7 +204,6 @@ func handleRequest(
 		log.Println("Failed to create request:", err)
 
 		sendErrorResponse(
-			conn,
 			request.RequestID,
 			http.StatusBadGateway,
 			err.Error(),
@@ -162,7 +223,6 @@ func handleRequest(
 		log.Println("Internal request error:", err)
 
 		sendErrorResponse(
-			conn,
 			request.RequestID,
 			http.StatusBadGateway,
 			err.Error(),
@@ -178,7 +238,6 @@ func handleRequest(
 		log.Println("Failed to read response:", err)
 
 		sendErrorResponse(
-			conn,
 			request.RequestID,
 			http.StatusBadGateway,
 			err.Error(),
@@ -194,7 +253,7 @@ func handleRequest(
 		Body:      body,
 	}
 
-	if err := sendResponse(conn, response); err != nil {
+	if err := sendResponseWithRetry(response); err != nil {
 		log.Println("Failed to send response:", err)
 		return
 	}
@@ -208,6 +267,7 @@ func connect(c Configuration) (*websocket.Conn, error) {
 	}
 
 	reqHeader := http.Header{}
+
 	reqHeader.Set("auth_key", c.AuthKey)
 
 	url := "wss://" +
@@ -246,6 +306,7 @@ func pingLoop(conn *websocket.Conn, done chan struct{}) {
 	for {
 		select {
 		case <-ticker.C:
+
 			writeMu.Lock()
 
 			err := conn.SetWriteDeadline(
@@ -282,11 +343,17 @@ func runConnection(
 ) {
 	configureConnection(conn)
 
+	setCurrentConn(conn)
+
 	done := make(chan struct{})
 
 	go pingLoop(conn, done)
 
-	defer close(done)
+	defer func() {
+		close(done)
+		clearCurrentConn(conn)
+		_ = conn.Close()
+	}()
 
 	for {
 		var request ProxyRequest
@@ -305,8 +372,13 @@ func runConnection(
 			return
 		}
 
+		// IMPORTANT:
+		// Do NOT pass conn here.
+		//
+		// The request can take 40+ seconds.
+		// If WebSocket reconnects during that time,
+		// the response will use the NEW connection.
 		go handleRequest(
-			conn,
 			request,
 			c,
 			httpClient,
