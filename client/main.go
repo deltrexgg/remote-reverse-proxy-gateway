@@ -270,7 +270,7 @@ func connect(c Configuration) (*websocket.Conn, error) {
 
 	reqHeader.Set("Authorization", "Bearer "+c.AuthKey)
 
-	url := "ws://" +
+	url := "wss://" +
 		strings.TrimRight(c.SocketUrl, "/") +
 		webSocketPath
 
