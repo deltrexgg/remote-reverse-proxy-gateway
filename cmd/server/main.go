@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -118,12 +119,19 @@ func sendRequest(conn *websocket.Conn, request ProxyRequest) error {
 }
 
 func wsHandler(w http.ResponseWriter, r *http.Request) {
-	// authKey := r.Header.Get("auth_key")
+	authHeader := r.Header.Get("Authorization")
 
-	// if authKey == "" || authKey != os.Getenv("AUTH_KEY") {
-	// 	http.Error(w, "Unauthorized", http.StatusUnauthorized)
-	// 	return
-	// }
+	if !strings.HasPrefix(authHeader, "Bearer ") {
+    	http.Error(w, "Missing or invalid authorization header", http.StatusUnauthorized)
+    	return
+	}
+
+	authKey := strings.TrimPrefix(authHeader, "Bearer ")
+
+	if authKey != os.Getenv("AUTH_KEY") {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
 
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {

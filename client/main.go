@@ -268,9 +268,9 @@ func connect(c Configuration) (*websocket.Conn, error) {
 
 	reqHeader := http.Header{}
 
-	reqHeader.Set("auth_key", c.AuthKey)
+	reqHeader.Set("Authorization", "Bearer "+c.AuthKey)
 
-	url := "wss://" +
+	url := "ws://" +
 		strings.TrimRight(c.SocketUrl, "/") +
 		webSocketPath
 
