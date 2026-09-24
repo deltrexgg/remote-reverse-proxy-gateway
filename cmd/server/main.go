@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"text/template"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +20,8 @@ const (
 	requestTimeout    = 2 * time.Minute
 	writeWait         = 5 * time.Second
 )
+
+var badGatewayTemplate *template.Template
 
 var upgrader = websocket.Upgrader{
 	CheckOrigin: func(r *http.Request) bool {
@@ -193,11 +196,16 @@ func httpHandler(w http.ResponseWriter, r *http.Request) {
 	conn := waitForClient(clientWaitTimeout)
 
 	if conn == nil {
-		http.Error(
+		w.WriteHeader(http.StatusServiceUnavailable)
+
+		if err := badGatewayTemplate.ExecuteTemplate(
 			w,
-			"No gateway client connected",
-			http.StatusServiceUnavailable,
-		)
+			"bad_gateway.html",
+			nil,
+		); err != nil {
+			log.Println("Failed to render bad gateway page:", err)
+		}
+
 		return
 	}
 
@@ -295,6 +303,10 @@ func main() {
 	if port == "" {
 		port = "8080"
 	}
+
+	badGatewayTemplate = template.Must(
+		template.ParseFiles("templates/bad_gateway.html"),
+	)
 
 	http.HandleFunc("/web-socket-proxy", wsHandler)
 	http.HandleFunc("/", httpHandler)
