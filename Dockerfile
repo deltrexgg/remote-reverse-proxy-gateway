@@ -9,11 +9,13 @@ COPY . .
 
 RUN go build -o server ./cmd/server
 
+
 FROM alpine:3.22
 
 WORKDIR /app
 
 COPY --from=builder /app/server .
+COPY --from=builder /app/templates ./templates
 
 EXPOSE 8080
 
